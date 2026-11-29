@@ -20,7 +20,7 @@ Glance is an Even G2 web app (Even Hub SDK) backed by a small Node server:
 
 ## Demo
 
-**Video (2:22, recorded in the official Even Hub simulator):**
+**Video (2:21, recorded in the official Even Hub simulator):**
 [`demo/glance-demo.mp4`](demo/glance-demo.mp4) — the full flow: meeting
 brief → inbox → AI draft → confirm → voice reply → skip → inbox zero
 (5 replied, 1 skipped, every send confirmed on the glasses first).
@@ -105,15 +105,33 @@ your phone to dictate), and watch the clock beat 0:30.
 - **LLM drafts**: set `GEMINI_API_KEY`.
 - **Speech-to-text**: set `STT_API_URL` to any Whisper-compatible endpoint.
 
+### On real hardware (read this before sideloading)
+
+The simulator runs everything on one machine, so `localhost` works there.
+On physical G2 glasses the WebView lives on your phone — `localhost` is
+the phone, not your backend machine. To run Glance on hardware:
+
+1. Run the backend on a reachable address (LAN IP or a tunnel such as ngrok).
+2. Build the app with that address: `VITE_API_BASE=http://<backend-host>:8787 npm run build`.
+3. In `app.json`, set the `network` permission whitelist to the same origin,
+   then re-pack: `evenhub pack app.json dist`.
+
 ## Safety & privacy
 
-- Nothing is ever sent without the **confirm screen**: the exact outgoing
-  text and destination are shown on the glasses first.
-- Read-only Google access; the app never holds funds, never sends mail
-  itself (replies go out through the paired Telegram bot or are recorded
-  in the backend outbox for audit — `GET /api/outbox`).
-- No keys in the app bundle; pairing codes expire the attack surface to
-  "chats you explicitly paired".
+- **Confirm before every send**: nothing leaves the app without the
+  on-glasses confirm screen showing the exact recipient, channel and text.
+- **Scoped delivery**: Telegram replies are delivered only to chats you
+  explicitly linked with a one-time 6-digit `/pair` code (single-use,
+  expires after 10 minutes, verified on the backend). Google access is
+  read-only (`gmail.readonly`, `calendar.readonly`); Gmail replies are
+  recorded in the backend audit log (`GET /api/outbox`) instead of being
+  auto-sent from the glasses.
+- **Zero secrets in the app bundle**: all tokens (`TELEGRAM_BOT_TOKEN`,
+  `GOOGLE_ACCESS_TOKEN`, `GEMINI_API_KEY`, `STT_API_KEY`) live only in the
+  backend. `app.json` whitelists only the backend origin.
+- **Demo fallback**: if the backend is unreachable, the app falls back to
+  the fictional bundled dataset so the full gesture flow can still be
+  evaluated offline.
 
 ## What existed before Nov 23
 

@@ -170,11 +170,11 @@ export async function fetchCompanionTranscript(since: number): Promise<{ text: s
   return api<{ text: string; at: number }>(`/api/companion/latest?since=${since}`)
 }
 
-/** Upload captured mic PCM for speech-to-text on the backend. */
-export async function transcribeAudio(pcmBase64: string): Promise<string | null> {
+/** Upload captured mic audio (base64 WAV) for speech-to-text on the backend. */
+export async function transcribeAudio(wavBase64: string): Promise<string | null> {
   const out = await api<{ transcript: string | null }>('/api/stt', {
     method: 'POST',
-    body: JSON.stringify({ audioBase64: pcmBase64 }),
+    body: JSON.stringify({ audioBase64: wavBase64 }),
   })
   return out?.transcript ?? null
 }

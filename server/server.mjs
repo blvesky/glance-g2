@@ -84,7 +84,10 @@ async function pollTelegram() {
       const chatId = msg.chat.id
       if (msg.text.startsWith('/pair')) {
         const code = msg.text.split(/\s+/)[1]
-        if (code && state.pairCodes.has(code)) {
+        const createdAt = code ? state.pairCodes.get(code) : undefined
+        // Pairing codes are single-use and expire after 10 minutes.
+        if (createdAt && Date.now() - createdAt < 10 * 60 * 1000) {
+          state.pairCodes.delete(code)
           state.pairedChats.add(chatId)
           await tgApi('sendMessage', { chat_id: chatId, text: 'Paired with Glance on your G2. New messages will appear in your glanceable inbox.' })
         }
@@ -121,6 +124,8 @@ async function googleGet(path) {
   return res.json()
 }
 
+const PRIORITY_RANK = { now: 0, today: 1, fyi: 2 }
+
 async function liveInbox() {
   const items = [...state.tgItems]
   if (GOOGLE_TOKEN) {
@@ -141,7 +146,11 @@ async function liveInbox() {
       })
     }
   }
-  return items.length ? items : DEMO_INBOX
+  const merged = items.length ? items : DEMO_INBOX
+  // Priority first (now > today > fyi), then most recent first.
+  return [...merged].sort(
+    (a, b) => (PRIORITY_RANK[a.priority] ?? 3) - (PRIORITY_RANK[b.priority] ?? 3) || a.minutesAgo - b.minutesAgo,
+  )
 }
 
 async function liveBrief(inbox) {
@@ -204,7 +213,12 @@ async function aiDraft(item) {
 // ---------------------------------------------------------------- http
 function send(res, code, obj, type = 'application/json') {
   const body = typeof obj === 'string' ? obj : JSON.stringify(obj)
-  res.writeHead(code, { 'content-type': type, 'access-control-allow-origin': '*' })
+  res.writeHead(code, {
+    'content-type': type,
+    'access-control-allow-origin': '*',
+    'access-control-allow-headers': 'content-type, authorization',
+    'access-control-allow-methods': 'GET, POST, OPTIONS',
+  })
   res.end(body)
 }
 

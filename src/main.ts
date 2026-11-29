@@ -35,21 +35,70 @@ function wrap(text: string, width = W): string[] {
   const out: string[] = []
   for (const raw of text.split('\n')) {
     let line = ''
-    for (const word of raw.split(/\s+/)) {
+    for (let word of raw.split(/\s+/)) {
       if (!word) continue
-      if ((line + ' ' + word).trim().length > width) {
+      // Force-break words longer than the line (URLs, long tokens).
+      while (word.length > width) {
+        if (line) out.push(line.trim())
+        out.push(word.slice(0, width))
+        word = word.slice(width)
+        line = ''
+      }
+      if (!word) continue
+      if (line && (line + ' ' + word).trim().length > width) {
         out.push(line.trim())
         line = word
       } else {
-        line = line + ' ' + word
+        line = line ? line + ' ' + word : word
       }
     }
-    out.push(line.trim())
+    if (line) out.push(line.trim())
   }
   return out
 }
 function block(lines: string[]): string {
   return lines.flatMap((l) => wrap(l)).slice(0, 10).join('\n')
+}
+/** Wrap text and clamp to maxLines, marking truncation with an ellipsis. */
+function clampLines(text: string, maxLines: number): string[] {
+  const lines = wrap(text)
+  if (lines.length <= maxLines) return lines
+  const kept = lines.slice(0, maxLines)
+  kept[maxLines - 1] = kept[maxLines - 1].slice(0, Math.max(0, W - 1)) + '…'
+  return kept
+}
+/** Encode raw 16-bit PCM chunks as one base64 WAV file (Whisper-ready). */
+function encodeWavBase64(chunks: Uint8Array[], sampleRate = 16000): string {
+  const pcmLen = chunks.reduce((sum, c) => sum + c.byteLength, 0)
+  const buf = new ArrayBuffer(44 + pcmLen)
+  const view = new DataView(buf)
+  const writeStr = (offset: number, s: string) => {
+    for (let i = 0; i < s.length; i++) view.setUint8(offset + i, s.charCodeAt(i))
+  }
+  writeStr(0, 'RIFF')
+  view.setUint32(4, 36 + pcmLen, true)
+  writeStr(8, 'WAVE')
+  writeStr(12, 'fmt ')
+  view.setUint32(16, 16, true)
+  view.setUint16(20, 1, true) // PCM
+  view.setUint16(22, 1, true) // mono
+  view.setUint32(24, sampleRate, true)
+  view.setUint32(28, sampleRate * 2, true)
+  view.setUint16(32, 2, true)
+  view.setUint16(34, 16, true)
+  writeStr(36, 'data')
+  view.setUint32(40, pcmLen, true)
+  const out = new Uint8Array(buf)
+  let offset = 44
+  for (const c of chunks) {
+    out.set(c, offset)
+    offset += c.byteLength
+  }
+  let bin = ''
+  for (let i = 0; i < out.length; i += 8192) {
+    bin += String.fromCharCode(...out.subarray(i, i + 8192))
+  }
+  return btoa(bin)
 }
 const srcTag = (i: InboxItem) => (i.source === 'telegram' ? '[TG]' : '[MAIL]')
 const prioTag = (i: InboxItem) => (i.priority === 'now' ? '!! NOW' : i.priority === 'today' ? '· today' : '· fyi')
@@ -68,7 +117,7 @@ let draftLoading = false
 let flowStartedAt = 0 // inbox-zero timer
 let lastShownSecond = -1
 let voiceStartedAt = 0
-let audioChunks: string[] = []
+let audioChunks: Uint8Array[] = []
 let waitingSince = 0
 
 const current = () => inbox[cursor]
@@ -141,13 +190,20 @@ function renderText(): string {
     case 'detail': {
       const item = current()
       if (!item) return ''
+      // Budget: header 1 + body ≤3 + draft ≤3 + hints 2 + blanks 2 = 11 max.
+      // Shrink the draft first, then the body, so the two hint lines
+      // are never sliced off the bottom of the 10-line display.
+      let bodyLines = clampLines(item.body, 3)
+      let draftLines = draftLoading ? ['AI is drafting…'] : clampLines(`AI draft: ${item.draft}`, 3)
+      const total = () => 1 + 1 + bodyLines.length + 1 + draftLines.length + 2
+      while (total() > 10 && draftLines.length > 1) draftLines = clampLines(`AI draft: ${item.draft}`, draftLines.length - 1)
+      while (total() > 10 && bodyLines.length > 1) bodyLines = clampLines(item.body, bodyLines.length - 1)
       return block([
         `${srcTag(item)} ${item.from} · ${item.minutesAgo}m ago`,
         '',
-        item.body.length > 110 ? item.body.slice(0, 110) + '…' : item.body,
+        ...bodyLines,
         '',
-        draftLoading ? 'AI is drafting…' : `AI draft: ${item.draft}`,
-        '',
+        ...draftLines,
         'Tap: send draft · Hold: voice',
         'Double-tap: skip',
       ])
@@ -306,7 +362,7 @@ async function stopVoice() {
   await render()
   // Path 1: real STT on the captured mic audio (backend Whisper-compatible).
   if (audioChunks.length) {
-    const transcript = await transcribeAudio(audioChunks.join(''))
+    const transcript = await transcribeAudio(encodeWavBase64(audioChunks))
     if (transcript) {
       pendingText = transcript
       screen = 'confirm'
@@ -387,9 +443,7 @@ bridge.onEvenHubEvent(async (event) => {
   if (audio?.audioPcm && voiceStartedAt) {
     try {
       const bytes = audio.audioPcm instanceof Uint8Array ? audio.audioPcm : new Uint8Array(audio.audioPcm)
-      let bin = ''
-      bytes.forEach((b: number) => (bin += String.fromCharCode(b)))
-      audioChunks.push(btoa(bin))
+      if (bytes.byteLength) audioChunks.push(bytes)
     } catch { /* keep recording */ }
     return
   }
